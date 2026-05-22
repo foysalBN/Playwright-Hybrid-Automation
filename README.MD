@@ -529,3 +529,163 @@ for (const id of idList) {
 - **No Old Data Leaks:** Because the container text is explicitly modified to `'WAITING_FOR_SCRIPT_LOAD...'`, there is absolutely zero chance Playwright will scrape data left over from the _previous_ search loop iteration.
 - **Handles Consecutive "Not Founds":** If ID `1013` is not found, the text becomes _"Not Found"_. For ID `1014`, the script blanks it out again. If `1014` is _also_ not found, the website will change it back to _"Not Found"_. Because it changed from our placeholder back to the error string, `page.waitForFunction` notices the shift and lets the script proceed correctly.
 - **Failsafe Catch:** If a search takes longer than 10 seconds (maybe due to a slow network spike), it hits the `catch` block and runs `await page.pause()`. This freezes the loop right where it failed so you can manually check what went wrong without losing the data from your previous successful IDs.
+
+# problem: ok. can i save graved data csv file?
+
+## Solution:
+
+Yes, saving your scraped data directly into a CSV file is a great upgrade, especially if you want to open it up in Excel or Google Sheets later.
+
+Since you are already using Node.js, the cleanest and most robust way to handle this is by installing a highly popular, lightweight package called `json2csv`. It handles formatting, commas, quotes, and line breaks automatically so your CSV never breaks.
+
+Here is how to set it up and plug it into your script.
+
+### Step 1: Install the package
+
+Run this command in your MINGW64 terminal inside your project folder:
+
+```bash
+npm install json2csv
+
+```
+
+### Step 2: Update your `automate.js` script
+
+We will import the package at the top of your file, keep your exact search-and-wipe loop intact, and then convert your data to a CSV at the very end.
+
+```javascript
+const { chromium } = require("playwright");
+const fs = require("fs");
+// Import the Parser from json2csv
+const { Parser } = require("json2csv");
+
+async function run() {
+	const browser = await chromium.connectOverCDP("http://localhost:9222");
+	const context = browser.contexts()[0];
+	const page = context.pages()[0];
+
+	console.log(`Attached to browser. Current tab: "${await page.title()}"`);
+
+	const idList = ["ID-1012", "ID-1013", "ID-1014", "ID-1015"];
+	const scrapedResults = [];
+
+	for (const id of idList) {
+		console.log(`\n👉 Processing ID: ${id}`);
+
+		try {
+			const searchBox = page.locator("#search-input");
+			await searchBox.click();
+			await searchBox.fill("");
+			await searchBox.pressSequentially(id, { delay: 100 });
+
+			// Wipe container content before searching
+			await page.evaluate(() => {
+				const container = document.querySelector(".result-container");
+				if (container)
+					container.innerText = "WAITING_FOR_SCRIPT_LOAD...";
+			});
+
+			await searchBox.press("Enter");
+			console.log("Waiting for container content to change...");
+
+			// Wait for placeholder text to disappear
+			await page.waitForFunction(
+				() => {
+					const container =
+						document.querySelector(".result-container");
+					return (
+						container &&
+						container.innerText !== "WAITING_FOR_SCRIPT_LOAD..."
+					);
+				},
+				{ timeout: 10000 },
+			);
+
+			await page.waitForTimeout(Math.random() * 600 + 400);
+
+			const resultText = await page
+				.locator(".result-container")
+				.innerText();
+			const cleanText = resultText.toLowerCase();
+
+			if (
+				cleanText.includes("not found") ||
+				cleanText.includes("no records") ||
+				cleanText.trim() === ""
+			) {
+				console.log(`ℹ️ No records found for ID: ${id}`);
+				scrapedResults.push({
+					searchedId: id,
+					status: "Not Found",
+					name: "N/A",
+					status_detail: "N/A",
+					timestamp: new Date().toISOString(),
+				});
+			} else {
+				const extractedData = await page.evaluate(() => {
+					const nameElement = document.querySelector(".profile-name");
+					const statusElement =
+						document.querySelector(".profile-status");
+
+					return {
+						name: nameElement
+							? nameElement.innerText.trim()
+							: "N/A",
+						status_detail: statusElement
+							? statusElement.innerText.trim()
+							: "N/A",
+					};
+				});
+
+				extractedData.searchedId = id;
+				extractedData.status = "Success";
+				extractedData.timestamp = new Date().toISOString();
+
+				console.log(`✅ Data grabbed for ${id}:`, extractedData);
+				scrapedResults.push(extractedData);
+			}
+		} catch (error) {
+			console.error(`❌ Error processing ID ${id}:`, error.message);
+			console.log("Pausing script execution. Check the browser tab.");
+			await page.pause();
+		}
+	}
+
+	// ---- 🌟 NEW CSV SAVING LOGIC STARTS HERE 🌟 ----
+	if (scrapedResults.length > 0) {
+		try {
+			// Define the column headers you want in your Excel sheet
+			const fields = [
+				"searchedId",
+				"status",
+				"name",
+				"status_detail",
+				"timestamp",
+			];
+			const json2csvParser = new Parser({ fields });
+
+			// Convert our array of JSON objects into a clean CSV string
+			const csvData = json2csvParser.parse(scrapedResults);
+
+			// Save the string into a data.csv file
+			fs.writeFileSync("scraped_data.csv", csvData);
+			console.log(
+				"\n🎉 Success! Data saved beautifully to scraped_data.csv",
+			);
+		} catch (err) {
+			console.error("Error creating CSV file:", err);
+		}
+	} else {
+		console.log("\n⚠️ No data collected to save.");
+	}
+
+	await browser.close();
+}
+
+run().catch(console.error);
+```
+
+### Why this is better than writing raw files:
+
+1. **Handles Blank Rows:** Notice in the `Not Found` block, I explicitly added `name: 'N/A'` and `status_detail: 'N/A'`. Keeping the keys exactly identical across all results ensures your CSV columns line up perfectly.
+2. **Auto-Escaping:** If any text on the website contains a comma (e.g., `"Doe, John"`), `json2csv` automatically wraps it in quotes (`"Doe, John"`) so Excel knows it belongs in _one_ cell, preventing your rows from shifting accidentally.
